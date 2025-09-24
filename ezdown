@@ -583,6 +583,29 @@ function get_extra_images() {
         )
       down_and_save_images rocketmq
       ;;
+    # add by zhaeng cfel begin
+    rook-ceph)
+      IMAGES=(\
+          "quay.io/ceph/ceph:v18.2.2" \
+          "quay.io/cephcsi/cephcsi:v3.11.0" \
+          "registry.cn-shanghai.aliyuncs.com/fanyuanhang/csi-node-driver-registrar:v2.13.0" \
+          "registry.cn-shanghai.aliyuncs.com/fanyuanhang/csi-provisioner:v5.2.0" \
+          "registry.cn-shanghai.aliyuncs.com/fanyuanhang/csi-snapshotter:v8.2.0" \
+          "registry.cn-shanghai.aliyuncs.com/fanyuanhang/csi-attacher:v4.6.1" \
+          "registry.cn-shanghai.aliyuncs.com/fanyuanhang/csi-resizer:v1.13.1" \
+          "quay.io/csiaddons/k8s-sidecar:v0.8.0" \
+          "docker.io/rook/ceph:v1.18.2" \
+        )
+      down_and_save_images rook-ceph
+      ;;
+
+    mqtt)
+      IMAGES=(\
+          "docker.io/eclipse-mosquitto:2.0.21"
+        )
+      down_and_save_images mqtt
+      ;;
+    # add by zhaeng cfel end
 
     prometheus)
       IMAGES=(\

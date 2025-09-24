@@ -1,0 +1,281 @@
+- block:
+    - name: create rook-ceph config yaml
+      template: src=rook-ceph/{{ item }}.j2 dest={{ cluster_dir }}/yml/rook-ceph/{{ item }}
+      with_items:
+        - rook-ceph-cluster.yaml
+        - rook-ceph-dashboard-password.yaml
+
+    - name: create ceph dashboard login password
+      shell: "{{ base_dir }}/bin/kubectl apply -f {{ cluster_dir }}/yml/rook-ceph/rook-ceph-dashboard-password.yaml"
+
+    - name: helm deploy rook-ceph-cluster
+      shell: "{{ base_dir }}/bin/helm upgrade rook-ceph-cluster --install -n {{ rook_ceph_namespace }} \
+              --create-namespace -f {{ cluster_dir }}/yml/rook-ceph/rook-ceph-cluster.yaml \
+              {{ base_dir }}/roles/cluster-addon/files/rook-ceph-cluster-v1.18.2.tgz"
+
+    - name: 轮询等待部署 rook-ceph-cluster
+      shell: "{{ base_dir }}/bin/helm ls -n {{ rook_ceph_namespace }}|grep rook-ceph-cluster|awk '{print $8}'"
+      register: chart_status
+      until: chart_status.stdout == "deployed"
+      retries: 15
+      delay: 5
+      ignore_errors: true
+
+  when: >
+    (rook_ceph_install | default('no') == "yes") and
+    (rook_ceph_operator_install | default('no') == "yes")
+
+- block:
+    - name: "轮询等待部署 rook-ceph-fs {{ (ceph_fs | first).name }}"
+      shell: "{{ base_dir }}/bin/kubectl -n {{ rook_ceph_namespace }} get cephfilesystem | grep {{ (ceph_fs | first).name }} | awk '{print $4}'"
+      register: fs_status
+      until: fs_status.stdout == "Ready"
+      retries: 20
+      delay: 30
+      ignore_errors: true
+
+    - name: 定义 Ceph 子卷和账户信息
+      set_fact:
+        fs_name: "{{ (ceph_fs | first).name }}"
+        pool_failure_domain: "{{ (ceph_fs | first).pool_failure_domain | default('host') }}"
+        toolbox: "rook-ceph-tools"
+        namespace: "{{ rook_ceph_namespace }}"
+        app_namespace: "cfel-puhui"
+        ceph_accounts:
+          - user: "cr"
+            group: "puhui"
+            subvolume: "cr"
+            perm: "rw"
+            export_key: true
+            create_pv: true
+            cluster_id: rook-ceph
+          - user: "nexus"
+            group: "puhui"
+            subvolume: "nexus"
+            perm: "rw"
+            export_key: true
+            create_pv: true
+          - user: "ai_asset"
+            group: "puhui"
+            subvolume: "ai_asset"
+            perm: "rw"
+            export_key: true
+            create_pv: true
+          - user: "k8s-share"
+            group: "share"
+            subvolume: "csi-vol-f9dfb6cc-e49a-4c0f-87fa-3c6b08e3aab6"
+            perm: "r"
+            export_key: true
+            create_pv: false
+          - user: "share-volume-operate"
+            group: "share"
+            subvolume: "csi-vol-f9dfb6cc-e49a-4c0f-87fa-3c6b08e3aab6"
+            perm: "rw"
+            export_key: true
+            create_pv: true 
+          - user: "k8s"
+            group: "csi"
+            subvolume: ""
+            perm: "dyn"
+            export_key: false
+            create_pv: false
+          - user: "puhui.fs.mgr"
+            group: ""
+            subvolume: ""
+            perm: "mgr"
+            export_key: false
+            create_pv: false
+
+    - name: set .mgr pool crush_rule
+      shell: |
+          {{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+          sh -c "ceph osd crush rule create-replicated rule_osd_hdd default osd || true; \
+           ceph osd pool set .mgr crush_rule rule_osd_hdd"
+      delegate_to: localhost
+      when: pool_failure_domain == "osd"
+      ignore_errors: true
+
+    - name: 生成 CephFilesystemSubVolumeGroup YAML
+      copy:
+        dest: "/tmp/ceph-subvolumegroups.yaml"
+        content: |
+          {% for acc in ceph_accounts | selectattr('group','defined') | selectattr('group','!=','') | unique(attribute='group') %}
+          {% set group_sanitized = acc.group | replace('_','-') %}
+          ---
+          apiVersion: ceph.rook.io/v1
+          kind: CephFilesystemSubVolumeGroup
+          metadata:
+            name: {{ group_sanitized }}
+            namespace: {{ rook_ceph_namespace }}
+          spec:
+            name: {{ group_sanitized }}
+            filesystemName: {{ fs_name }}
+            pinning:
+              distributed: 1
+            clusterID: rook-ceph-{{ fs_name }}-{{ group_sanitized }}
+          {% endfor %}
+
+    - name: 应用 SubVolumeGroup CR
+      shell: |
+        kubectl apply -f /tmp/ceph-subvolumegroups.yaml
+        sleep 10
+      delegate_to: localhost
+
+
+
+    - name: 获取每个卷组已有子卷
+      shell: "{{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+              ceph fs subvolume ls {{ fs_name }} {{ item.group }} -f json"
+      register: subvol_json
+      loop: "{{ ceph_accounts }}"
+      when: item.group | length > 0
+      delegate_to: localhost
+
+    - name: 解析已有子卷
+      set_fact:
+        existing_subvols_map: >-
+          {{
+            existing_subvols_map | default({}) |
+            combine({ item.item.group: (item.stdout | from_json | map(attribute='name') | list) })
+          }}
+      loop: "{{ subvol_json.results }}"
+      when: item.stdout is defined
+
+    - name: 创建缺失的子卷
+      shell: "{{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+              ceph fs subvolume create {{ fs_name }} {{ item.subvolume }} {{ item.group }}"
+      loop: "{{ ceph_accounts }}"
+      when: item.subvolume and (item.subvolume not in existing_subvols_map[item.group] | default([]))
+      delegate_to: localhost
+
+    - name: 检查用户是否存在
+      shell: |
+        {{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+          ceph auth get client.{{ item.user }} >/dev/null 2>&1 && echo exists || echo missing
+      register: user_exist
+      loop: "{{ ceph_accounts }}"
+      delegate_to: localhost
+
+    - name: 获取子卷路径
+      shell: |
+        {{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+          ceph fs subvolume getpath {{ fs_name }} {{ item.subvolume }} {{ item.group }}
+      register: subvol_paths
+      loop: "{{ ceph_accounts }}"
+      when: item.subvolume | length > 0
+      delegate_to: localhost
+      ignore_errors: yes
+
+    - name: 创建缺失的用户
+      shell: |
+        {{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+        {% if item.item.perm == "r" %}
+          ceph auth add client.{{ item.item.user }} \
+            mds "allow r fsname={{ fs_name }} path={{ item.stdout | default('/') }}" \
+            osd "allow r tag cephfs metadata={{ fs_name }}, allow r tag cephfs data={{ fs_name }}" \
+            mon "allow r fsname={{ fs_name }}"
+        {% elif item.item.perm == "rw" %}
+          ceph auth add client.{{ item.item.user }} \
+            mds "allow rw fsname={{ fs_name }} path={{ item.stdout | default('/') }}" \
+            osd "allow rw tag cephfs metadata={{ fs_name }}, allow rw tag cephfs data={{ fs_name }}" \
+            mon "allow r fsname={{ fs_name }}"
+        {% elif item.item.perm == "dyn" %}
+          ceph auth add client.{{ item.item.user }} \
+            mds "allow rws fsname={{ fs_name }} path={{ item.stdout | default('/volumes/csi') }}" \
+            osd "allow rw tag cephfs metadata={{ fs_name }}, allow rw tag cephfs data={{ fs_name }}" \
+            mon "allow r fsname={{ fs_name }}" \
+            mgr "allow command 'fs subvolume create', allow command 'fs subvolume getpath',allow command 'fs subvolume metadata get',allow command 'fs subvolume metadata set',allow command 'fs subvolume info',allow command 'fs subvolume rm' with group_name = {{ item.item.group }},allow command 'fs subvolume ls' with group_name={{ item.item.group }}, allow command 'fs subvolume resize' with group_name={{ item.item.group }}"
+        {% elif item.item.perm == "mgr" %}
+          ceph auth add client.{{ item.item.user }} \
+            mds "allow *" \
+            mgr "allow command auth, allow module volumes rw" \
+            mon "allow rwx"
+        {% endif %}
+      loop: "{{ subvol_paths.results }}"
+      when: user_exist.results | selectattr('item.user','equalto',item.item.user) | map(attribute='stdout') | first == "missing"
+      delegate_to: localhost
+
+
+    - name: 获取用户 key
+      shell: |
+        {{ base_dir }}/bin/kubectl exec -n {{ rook_ceph_namespace }} deploy/{{ toolbox }} -- \
+          ceph auth get-key client.{{ item.user }}
+      register: ceph_keys
+      loop: "{{ ceph_accounts }}"
+      delegate_to: localhost
+      ignore_errors: yes  
+
+    - name: 生成 Kubernetes Secret YAML
+      copy:
+        dest: "/tmp/ceph-secrets.yaml"
+        content: |
+          {% for result, path_info in ceph_keys.results | zip(subvol_paths.results) %}
+          {% if result.stdout is defined and result.stdout|length > 0 %}
+          {% set cluster_id = "rook-ceph-" ~ fs_name ~ "-" ~ (result.item.group | replace('_','-')) %}
+
+          {% if result.item.export_key | default(true) %}
+          ---
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: cephfs-secret-{{ result.item.user | replace('_','-') }}
+          stringData:
+            userID: {{ result.item.user }}
+            userKey: {{ result.stdout }}
+            adminID: {{ result.item.user }}
+            adminKey: {{ result.stdout }}
+          {% endif %}
+
+          {% if result.item.create_pv | default(true) %}
+          ---
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: pv-static-{{ result.item.user | replace('_','-') }}
+          spec:
+            accessModes:
+              - ReadWriteMany
+            capacity:
+              storage: 1Ti
+            csi:
+              driver: rook-ceph.cephfs.csi.ceph.com
+              nodeStageSecretRef:
+                name: cephfs-secret-{{ result.item.user | replace('_','-') }}
+                namespace: {{ app_namespace }}
+              volumeAttributes:
+                clusterID: {{ cluster_id }}
+                fsName: {{ fs_name }}
+                rootPath: {{ path_info.stdout | default('/volumes/qwer/123') }}
+                staticVolume: 'true'
+              volumeHandle: "0001-00{{ cluster_id | length }}-{{ cluster_id }}-0000000000000001-{{ (path_info.stdout | default('/') | regex_replace('.*/','') | default('test-path')) }}"
+            persistentVolumeReclaimPolicy: Retain
+            volumeMode: Filesystem
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: pvc-{{ result.item.user | replace('_','-') }}
+            namespace: {{ app_namespace }}
+          spec:
+            accessModes:
+              - ReadWriteMany
+            resources:
+              requests:
+                storage: 1Ti
+            storageClassName: ''
+            volumeMode: Filesystem
+            volumeName: pv-static-{{ result.item.user | replace('_','-') }}
+          {% endif %}
+
+          {% endif %}
+          {% endfor %}
+
+    - name: 应用 yaml
+      shell: |
+          {{ base_dir }}/bin/kubectl create ns {{ app_namespace }} || echo true
+          {{ base_dir }}/bin/kubectl apply -f /tmp/ceph-secrets.yaml
+      delegate_to: localhost
+  when: >
+    (rook_ceph_install | default('no') == "yes") and
+    (rook_ceph_operator_install | default('no') == "yes") and
+    (ceph_create_volume | default('no') == "yes")

@@ -1,0 +1,9 @@
+- name: clean ceph data dir
+  shell: "rm -r /var/lib/rook/*"
+  ignore_errors: true
+
+- name: Wipe devices with wipefs
+  shell: "wipefs -a {{ item.name }}"
+  loop: "{{ ceph_storage_nodes | selectattr('name', 'equalto', inventory_hostname) | map(attribute='devices') | first }}"
+  when: item.name is exists
+  ignore_errors: true

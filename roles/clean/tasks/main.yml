@@ -8,6 +8,11 @@
 - import_tasks: clean_node.yml
   when: 'DEL_NODE == "yes"'
 
+# add by zhaeng cfel begin
+- import_tasks: clean_ceph_node.yml
+  when: 'DEL_CEPH_NODE == "yes"'
+# add by zhaeng cfel end
+
 - import_tasks: clean_lb.yml
   when: 'DEL_LB == "yes"'
 

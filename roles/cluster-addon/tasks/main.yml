@@ -50,3 +50,14 @@
 
 - import_tasks: ingress-nginx.yml
   when: 'ingress_nginx_install == "yes" and "ingress-nginx-controller" not in pod_info.stdout'
+
+# add by zhaeng cfel begin
+- import_tasks: rook-ceph-operator.yml
+  when: 'rook_ceph_operator_install == "yes" and "rook-ceph-operator" not in pod_info.stdout'
+
+- import_tasks: rook-ceph.yml
+  when: 'rook_ceph_install == "yes" and rook_ceph_operator_install == "yes"'
+
+- import_tasks: mqtt.yml
+  when: 'mqtt_install == "yes"'
+# add by zhaeng cfel end

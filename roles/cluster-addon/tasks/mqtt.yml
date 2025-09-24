@@ -1,0 +1,15 @@
+- block:
+    - name: prepare some dirs
+      file: name={{ cluster_dir }}/yml/mqtt state=directory
+
+    - name: 准备 mqtt 的部署文件
+      template: src=mqtt/mosquitto.yaml.j2 dest={{ cluster_dir }}/yml/mqtt/mosquitto.yaml
+
+    - name: 创建命名空间{{ mqtt_namespace }}
+      shell: "{{ base_dir }}/bin/kubectl create ns {{ mqtt_namespace }} || echo true"
+
+    - name: helm deploy mqtt
+      shell: "{{ base_dir }}/bin/helm upgrade mqtt --install -n {{ mqtt_namespace }} \
+              --create-namespace -f {{ cluster_dir }}/yml/mqtt/mosquitto.yaml \
+              {{ base_dir }}/roles/cluster-addon/files/mosquitto-2.6.1.tgz"
+  when: 'mqtt_install == "yes"'

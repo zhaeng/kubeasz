@@ -127,6 +127,16 @@
     shell: "{{ base_dir }}/bin/kubectl label node {{ K8S_NODENAME }} kubernetes.io/role=master --overwrite"
     when: "inventory_hostname in groups['kube_master']"
 
+  # add by zhaeng cfel begin
+  - name: Setting ceph storage node role name
+    shell: "{{ base_dir }}/bin/kubectl label node {{ K8S_NODENAME }} role=storage-node --overwrite" 
+    when: "inventory_hostname in groups['kube_ceph_node']"
+
+  - name: Setting ceph storage node taint
+    shell: "{{ base_dir }}/bin/kubectl taint node {{ K8S_NODENAME }} storage-node:NoSchedule"
+    when: "inventory_hostname in groups['kube_ceph_node'] and inventory_hostname not in groups['kube_master']"
+  # add by zhaeng cfel end
+  
   - name: Making master nodes SchedulingDisabled
     shell: "{{ base_dir }}/bin/kubectl cordon {{ K8S_NODENAME }} "
     when: "inventory_hostname not in groups['kube_node']"

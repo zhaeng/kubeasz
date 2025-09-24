@@ -284,6 +284,49 @@ HARBOR_PATH: /var/data
 HARBOR_TLS_PORT: 8443
 HARBOR_REGISTRY: "{{ HARBOR_DOMAIN }}:{{ HARBOR_TLS_PORT }}"
 
+############################
+# role:rook-ceph cfel
+############################
+rook_ceph_install: "yes"
+rook_ceph_namespace: "rook-ceph"
+ceph_create_volume: "yes"
+ceph_mgr_count: 1
+ceph_mon_count: 1
+
+ceph_rgw:
+  - name: "ceph-rgw"
+    pool_size: 3
+    pool_failure_domain: "osd" # host or osd default host
+    gateway_instance: 1
+    port: 8080
+    enable_stroage_class: false
+
+ceph_block:
+
+ceph_fs: 
+  - name: "puhui-fs"
+    pool_size: 3
+    pool_failure_domain: "osd"
+    enable_storage_class: true
+
+ceph_storage_nodes:
+  - name: "k8s-10-10-10-217"
+    devices:
+      - name: "/dev/sdb"
+      - name: "/dev/sdc"
+      - name: "/dev/sdd"
+  - name: "k8s-192-168-5-2"
+    devices:
+      - name: "/dev/vg_data/lv1"
+      - name: "/dev/vg_data/lv2"
+      - name: "/dev/vg_data/lv3"
+      
+############################
+# role:mqtt cfel
+############################
+mqtt_install: "yes"
+mqtt_namespace: "mqtt"
+
 # if set 'false', you need to put certs named harbor.pem and harbor-key.pem in directory 'down'
 HARBOR_SELF_SIGNED_CERT: true
 

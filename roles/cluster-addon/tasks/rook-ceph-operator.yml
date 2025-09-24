@@ -1,0 +1,24 @@
+- block:
+    - name: prepare some dirs
+      file: name={{ cluster_dir }}/yml/rook-ceph state=directory
+
+    - name: create namespace {{ rook_ceph_namespace }}
+      shell: "{{ base_dir }}/bin/kubectl create ns {{ rook_ceph_namespace }} || echo true"
+
+    - name: create rook-ceph config yaml
+      template: src=rook-ceph/rook-ceph.yaml.j2 dest={{ cluster_dir }}/yml/rook-ceph/rook-ceph.yaml
+
+    - name: helm deploy rook-ceph operator 
+      shell: "{{ base_dir }}/bin/helm upgrade rook-ceph-operator --install -n {{ rook_ceph_namespace }} \
+              --create-namespace -f {{ cluster_dir }}/yml/rook-ceph/rook-ceph.yaml \
+              {{ base_dir }}/roles/cluster-addon/files/rook-ceph-v1.18.2.tgz"
+
+    - name: 轮询等待部署 rook-ceph operator
+      shell: "{{ base_dir }}/bin/helm ls -n {{ rook_ceph_namespace }}|grep rook-ceph-operator|awk '{print $8}'"
+      register: chart_status
+      until: chart_status.stdout == "deployed"
+      retries: 15
+      delay: 5
+      ignore_errors: true
+
+  when: (rook_ceph_operator_install | default('no')) == "yes"

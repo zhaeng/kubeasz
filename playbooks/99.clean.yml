@@ -9,6 +9,7 @@
   vars:
     DEL_MASTER: "yes"
     DEL_NODE: "yes"
+    DEL_CEPH_NODE: "yes" # add by zhaeng cfel
     DEL_ETCD: "yes"
     DEL_LB: "yes"
     DEL_CHRONY: "yes"
